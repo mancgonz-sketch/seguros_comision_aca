@@ -970,11 +970,26 @@ function digitoVerificador(v){
   return s.length>=6 ? s.slice(-1) : '';
 }
 // encuentra el índice de la fila de encabezados buscando keywords
+function findHeaderRowAny(rows, keywords){
+  for(let i=0;i<Math.min(rows.length,15);i++){
+    const cells=rows[i].map(c=>up(c));
+    if(keywords.some(k=>cells.some(c=>c.includes(k)))) return i;
+  }
+  return -1;
+}
 function findHeaderRow(rows, keywords){
   for(let i=0;i<Math.min(rows.length,15);i++){
     const cells=rows[i].map(c=>up(c));
     if(keywords.every(k=>cells.some(c=>c.includes(k)))) return i;
   }
+  return -1;
+}
+function colIndexCR(headerRow, patterns){
+  const cells=headerRow.map(c=>up(c).trim());
+  // 1) match exacto (AHORA === AHORA, CR === CR)
+  for(const p of patterns){ const i=cells.findIndex(c=>c===p); if(i>=0) return i; }
+  // 2) empieza con la clave (CENTRO DE..., CODIGO CR...)
+  for(const p of patterns){ const i=cells.findIndex(c=>c.startsWith(p)); if(i>=0) return i; }
   return -1;
 }
 function colIndex(headerRow, patterns){
@@ -1052,11 +1067,17 @@ function parseBase(rows){
   return {rows:out, tieneMatricula: iMat>=0, premioEnCentavos: enCentavos, dvMap, formato:'coriza', sinPremio:false};
 }
 function parseCartera(rows){
-  const hi=findHeaderRow(rows,['CR']) >=0 ? findHeaderRow(rows,['CR']) : 0;
+  // El encabezado del código puede llamarse CR, CENTRO, AHORA, ANTES, CODIGO...
+  const CLAVES_CR=['CR','CENTRO','AHORA','ANTES','CODIGO','CÓDIGO','COD'];
+  let hi=findHeaderRowAny(rows,CLAVES_CR);
+  if(hi<0) hi=findHeaderRowAny(rows,['DESCRIP','DENOMIN','CARTERA']);
+  if(hi<0) hi=0;
   const H=rows[hi];
-  const iCR=colIndex(H,['CR','CENTRO']);
+  let iCR=colIndexCR(H,CLAVES_CR);
   const iDesc=colIndex(H,['DESCRIP','DENOMIN','OFICINA']);
-  const iVal=colIndex(H,['CARTERA','JUNIO','JULIO','SOCIOS','CANT']);
+  const iVal=colIndex(H,['CARTERA','JUNIO','JULIO','SOCIOS','CANT','POLIZA','PÓLIZA']);
+  // Si no detectó la columna del CR, asumimos la primera (col 0), que es lo habitual.
+  if(iCR<0) iCR=0;
   const map={};       // clave = código canónico (número)
   const alias={};     // código secundario -> código canónico (para emparejar dobles)
   for(let r=hi+1;r<rows.length;r++){
