@@ -661,6 +661,39 @@ function comisionVendedores(base, prima, esComisionable, centrales){
   }
   return out.sort((a,b)=>b.comision-a.comision);
 }
+// Remapea las claves de una cartera parseada al código que realmente usa la producción (stCR).
+// Usa los alias guardados por parseCartera: si un centro tiene códigos [5355,8591] y la
+// producción usa 8591, mueve el valor de 5355 -> 8591. No suma; es el mismo valor del centro.
+function reconciliarCartera(cartera, stCR){
+  if(!cartera) return cartera;
+  const alias=cartera.__alias||{};
+  // agrupar códigos por canónico
+  const grupos={};
+  for(const codStr in alias){ const canon=alias[codStr]; (grupos[canon]=grupos[canon]||[]).push(Number(codStr)); }
+  const out={};
+  const usados=new Set();
+  for(const canonStr in cartera){
+    const canon=Number(canonStr);
+    const val=cartera[canonStr];
+    // códigos hermanos de este centro (incluye el canon)
+    const hermanos = grupos[canon] ? grupos[canon].slice() : [canon];
+    if(hermanos.indexOf(canon)<0) hermanos.push(canon);
+    // elegir destino: el hermano que exista en la producción; si ninguno, el canon
+    let destino=canon;
+    if(stCR){ for(const hc of hermanos){ if(stCR[hc]!=null){ destino=hc; break; } } }
+    out[destino]=val;
+    usados.add(canon);
+  }
+  // preservar alias por si se vuelve a usar
+  const aliasOut={};
+  for(const codStr in alias){ const canon=alias[codStr]; // recalcular destino igual que arriba
+    const hermanos=grupos[canon]||[canon]; let destino=canon;
+    if(stCR){ for(const hc of hermanos){ if(stCR[hc]!=null){ destino=hc; break; } } }
+    aliasOut[codStr]=destino;
+  }
+  Object.defineProperty(out,'__alias',{value:aliasOut,enumerable:false});
+  return out;
+}
 function comisionCartera(stCR, cartAct, cartPrev, prima, crToJefe, crToNombre, esComisionable){
   esComisionable = esComisionable || (()=>true);
   const porCR=[], porJefe={};
@@ -1088,7 +1121,15 @@ function parseCartera(rows){
     if(!codigos.length) continue;
     const val=Number(String(row[iVal>=0?iVal:2]).replace(/[^\d.-]/g,''));
     if(isNaN(val)) continue;
-    const canon=codigos[0];          // canónico provisorio: el primero
+    // Canónico: preferimos el código que usa la PRODUCCIÓN (ST.calc.st) para que la
+    // cartera se junte con los vendedores del mismo centro. Si ninguno está en producción,
+    // usamos el primero.
+    let canon=codigos[0];
+    try{
+      if(typeof ST!=='undefined' && ST.calc && ST.calc.st){
+        for(const c of codigos){ if(ST.calc.st[c]!=null){ canon=c; break; } }
+      }
+    }catch(_){}
     map[canon]=val;                  // valor de la cartera del centro (NO se suma)
     codigos.forEach(c=>{ alias[c]=canon; });  // todos los códigos apuntan al canónico
   }
@@ -1246,23 +1287,63 @@ function renderAnalisis(){
   const depCR = anState.dep? depSet[anState.dep] : null;
   contEl.innerHTML=buildAnalisisHTML(anState.gd, anState.dep, depCR);
 }
+// Producción REAL por oficina (CR) desde las pólizas crudas, solo genuinas.
+// Devuelve, para un CR, la lista de vendedores que produjeron ahí (cantidad),
+// y para cada vendedor sus OTRAS oficinas (para marcarlo).
+function produccionPorOficina(){
+  const porCR={};              // cr -> { matricula -> cant }
+  const vendOficinas={};       // matricula -> Set(cr)
+  (ST.base && ST.base.rows || []).forEach(r=>{
+    if(!r.genuino) return;
+    const cr=r.cr, mat=(r.matricula==null||r.matricula==='')?null:String(r.matricula);
+    if(!mat) return;
+    (porCR[cr]=porCR[cr]||{})[mat]=(porCR[cr][mat]||0)+1;
+    (vendOficinas[mat]=vendOficinas[mat]||new Set()).add(cr);
+  });
+  return {porCR, vendOficinas};
+}
 function buildAnalisisHTML(gdSel, depSel, depCR){
   const gd=ST.calc.gd, oficina=ST.calc.oficina, prima=ST.prima||0;
   const prev=anVendedoresPrev();
   const enScope=(cr)=> prettyGD(gd[cr])===gdSel && (!depCR || cr===depCR);
   // ---- Vendedores ----
-  let vend=ST.calc.vend.filter(v=>enScope(v.cr)).slice().sort((a,b)=>b.comision-a.comision);
-  let totActS=0,totActC=0,totPrevS=0,totPrevC=0;
-  const filasV=vend.map(v=>{
-    const p=prev.map[String(v.matricula)]||{cantidad:0,comision:0};
-    totActS+=v.cantidad; totActC+=v.comision; totPrevS+=p.cantidad; totPrevC+=p.comision;
-    const totS=v.cantidad+p.cantidad, totC=v.comision+p.comision;
-    return '<tr><td>'+escH(nombreDe(v.matricula)||v.nombre||'—')+' <span style="color:var(--gris);font-size:11px">'+escH(v.matricula)+'</span></td>'+
-      '<td class="r">'+num(v.cantidad)+'</td><td class="r">'+money(v.comision)+'</td>'+
-      '<td class="r">'+num(p.cantidad)+'</td><td class="r">'+money(p.comision)+'</td>'+
-      '<td class="r"><b>'+num(totS)+'</b></td><td class="r"><b>'+money(totC)+'</b></td>'+
-      (depCR?('<td class="r" style="font-size:11px;color:var(--gris)">'+(v.tramo*100).toFixed(0)+'% · '+num(v.cantidad)+'×'+money(prima)+'</td>'):'')+'</tr>';
-  }).join('');
+  // mapa de comisión calculada por matrícula (de la hoja Comisiones, que está OK) para referencia
+  const comDe={}; ST.calc.vend.forEach(v=>{ comDe[String(v.matricula)]={comision:v.comision,tramo:v.tramo,cantidad:v.cantidad}; });
+  let filasV='', totActS=0,totActC=0,totPrevS=0,totPrevC=0, hayMultiOficina=false;
+  if(depCR){
+    // ---- Vista por OFICINA: producción real hecha en esta dependencia ----
+    const {porCR, vendOficinas}=produccionPorOficina();
+    const enEsta=porCR[depCR]||{};
+    const mats=Object.keys(enEsta).sort((a,b)=>enEsta[b]-enEsta[a]);
+    filasV=mats.map(mat=>{
+      const cantAqui=enEsta[mat];
+      const otras=[...(vendOficinas[mat]||[])].filter(cr=>cr!==depCR);
+      const multi=otras.length>0;
+      if(multi) hayMultiOficina=true;
+      const otrasNom=otras.map(cr=>oficina[cr]||('CR '+cr)).join(', ');
+      const cRef=comDe[mat]||{comision:0,tramo:0,cantidad:cantAqui};
+      totActS+=cantAqui;
+      const estilo=multi?' style="background:#fff7e6"':'';
+      const nombreCell=escH(nombreDe(mat)||('Mat '+mat))+' <span style="color:var(--gris);font-size:11px">'+escH(mat)+'</span>'+
+        (multi?('<div style="font-size:11px;color:#b7791f;margin-top:2px">↔ también produjo en: '+escH(otrasNom)+'</div>'):'');
+      return '<tr'+estilo+'><td>'+nombreCell+'</td>'+
+        '<td class="r"><b>'+num(cantAqui)+'</b></td>'+
+        '<td class="r" style="font-size:11px;color:var(--gris)">'+(cRef.tramo?(cRef.tramo*100).toFixed(0)+'%':'—')+' · total '+num(cRef.cantidad)+' pól.</td>'+
+        '<td class="r" style="font-size:11px;color:var(--gris)">'+money(cRef.comision)+'</td></tr>';
+    }).join('');
+  }else{
+    // ---- Vista por GERENCIA: vendedores asignados (mes actual vs anterior) ----
+    let vend=ST.calc.vend.filter(v=>enScope(v.cr)).slice().sort((a,b)=>b.comision-a.comision);
+    filasV=vend.map(v=>{
+      const p=prev.map[String(v.matricula)]||{cantidad:0,comision:0};
+      totActS+=v.cantidad; totActC+=v.comision; totPrevS+=p.cantidad; totPrevC+=p.comision;
+      const totS=v.cantidad+p.cantidad, totC=v.comision+p.comision;
+      return '<tr><td>'+escH(nombreDe(v.matricula)||v.nombre||'—')+' <span style="color:var(--gris);font-size:11px">'+escH(v.matricula)+'</span></td>'+
+        '<td class="r">'+num(v.cantidad)+'</td><td class="r">'+money(v.comision)+'</td>'+
+        '<td class="r">'+num(p.cantidad)+'</td><td class="r">'+money(p.comision)+'</td>'+
+        '<td class="r"><b>'+num(totS)+'</b></td><td class="r"><b>'+money(totC)+'</b></td></tr>';
+    }).join('');
+  }
   const varS = totPrevS>0? ((totActS/totPrevS-1)*100) : null;
   // ---- Jefes / cartera ----
   const porCR=(ST.calc.jefe.porCR||[]).filter(x=>enScope(x.cr));
@@ -1286,15 +1367,29 @@ function buildAnalisisHTML(gdSel, depSel, depCR){
     '<div class="kpi-row">'+
     '<div class="kpi azul"><div class="lbl">Pólizas genuinas (actual)</div><div class="val">'+num(totActS)+'</div><div class="foot">anterior: '+num(totPrevS)+(varS!=null?(' · <span class="'+(varS>=0?'up':'down')+'">'+(varS>=0?'▲':'▼')+' '+Math.abs(varS).toFixed(0)+'%</span>'):'')+'</div></div>'+
     '<div class="kpi amar"><div class="lbl">Comisión ventas (actual)</div><div class="val money">'+money(totActC)+'</div><div class="foot">anterior: '+money(totPrevC)+'</div></div>'+
-    '<div class="kpi"><div class="lbl">Vendedores con producción</div><div class="val">'+vend.length+'</div><div class="foot">en esta posición</div></div>'+
+    '<div class="kpi"><div class="lbl">Vendedores con producción</div><div class="val">'+(depCR?num(totActS)+' pól.':(ST.calc.vend.filter(v=>enScope(v.cr)).length))+'</div><div class="foot">en esta posición</div></div>'+
     '<div class="kpi azul"><div class="lbl">Comisión cartera (jefes)</div><div class="val money">'+money(totComJ)+'</div><div class="foot">por crecimiento de cartera</div></div>'+
     '</div>';
   // tabla vendedores
-  html+='<h3 style="font-size:14px;color:var(--azul);margin:16px 0 6px">Vendedores de esta posición ('+vend.length+')</h3>'+
-    '<div class="tbl-scroll"><table class="dt"><thead><tr><th>Vendedor</th><th class="r">Seg. actual</th><th class="r">Com. actual</th><th class="r">Seg. ant.</th><th class="r">Com. ant.</th><th class="r">Total seg.</th><th class="r">Total com.</th>'+(depCR?'<th class="r">Cálculo</th>':'')+'</tr></thead><tbody>'+
-    (filasV||'<tr><td colspan="'+(depCR?8:7)+'" style="color:var(--gris)">Sin vendedores.</td></tr>')+
-    '<tr class="total"><td>TOTAL</td><td class="r">'+num(totActS)+'</td><td class="r">'+money(totActC)+'</td><td class="r">'+num(totPrevS)+'</td><td class="r">'+money(totPrevC)+'</td><td class="r">'+num(totActS+totPrevS)+'</td><td class="r">'+money(totActC+totPrevC)+'</td>'+(depCR?'<td></td>':'')+'</tr>'+
-    '</tbody></table></div></div>';
+  if(depCR){
+    // Vista por OFICINA (producción real en esta dependencia)
+    html+='<h3 style="font-size:14px;color:var(--azul);margin:16px 0 6px">Producción hecha en '+escH(depSel||'')+' — por vendedor</h3>'+
+      '<div class="tbl-scroll"><table class="dt"><thead><tr><th>Vendedor</th><th class="r">Pólizas acá</th><th class="r">Tramo · total mes</th><th class="r">Comisión (ref.)</th></tr></thead><tbody>'+
+      (filasV||'<tr><td colspan="4" style="color:var(--gris)">Esta oficina no registra producción genuina en el mes.</td></tr>')+
+      '<tr class="total"><td>TOTAL producido acá</td><td class="r">'+num(totActS)+'</td><td></td><td></td></tr>'+
+      '</tbody></table></div>'+
+      (hayMultiOficina?'<div style="font-size:12px;color:#b7791f;margin-top:6px">Las filas en <b>amarillo</b> son vendedores que también produjeron en otra oficina (se indica cuál).</div>':'')+
+      '<div style="font-size:11px;color:var(--gris);margin-top:6px;font-style:italic">Esta vista es una muestra de dónde se hizo cada póliza. La comisión definitiva de cada vendedor está en la solapa <b>Comisiones</b>.</div>'+
+      '</div>';
+  }else{
+    // Vista por GERENCIA (vendedores asignados, actual vs anterior)
+    const nVend=ST.calc.vend.filter(v=>enScope(v.cr)).length;
+    html+='<h3 style="font-size:14px;color:var(--azul);margin:16px 0 6px">Vendedores de esta posición ('+nVend+')</h3>'+
+      '<div class="tbl-scroll"><table class="dt"><thead><tr><th>Vendedor</th><th class="r">Seg. actual</th><th class="r">Com. actual</th><th class="r">Seg. ant.</th><th class="r">Com. ant.</th><th class="r">Total seg.</th><th class="r">Total com.</th></tr></thead><tbody>'+
+      (filasV||'<tr><td colspan="7" style="color:var(--gris)">Sin vendedores.</td></tr>')+
+      '<tr class="total"><td>TOTAL</td><td class="r">'+num(totActS)+'</td><td class="r">'+money(totActC)+'</td><td class="r">'+num(totPrevS)+'</td><td class="r">'+money(totPrevC)+'</td><td class="r">'+num(totActS+totPrevS)+'</td><td class="r">'+money(totActC+totPrevC)+'</td></tr>'+
+      '</tbody></table></div></div>';
+  }
 
   // ---- Cartera / jefes ----
   html+='<div class="card"><h2 style="margin:0 0 4px">Evolución de cartera y comisión del jefe</h2>'+
@@ -1492,7 +1587,12 @@ function recalcularTodo(){
   }else if(!prev.map){
     avisoCartera='No hay cartera del mes anterior. Cargá la cartera línea base en "Tablas maestras" para calcular el crecimiento. Por ahora la comisión de jefes queda en cero.';
   }else{
-    jefeCalc=comisionCartera(st, ST.cartera, prev.map, ST.prima, jm, oficina, esComisionable);
+    // Reconciliar códigos dobles de cartera con el código que usa la PRODUCCIÓN.
+    // Ej: cartera "5355/8591" quedó bajo 5355, pero la producción usa 8591 → remapear a 8591
+    // para que la cartera se junte con los vendedores/genuinos del mismo centro.
+    const cartActR=reconciliarCartera(ST.cartera, st);
+    const cartPrevR=reconciliarCartera(prev.map, st);
+    jefeCalc=comisionCartera(st, cartActR, cartPrevR, ST.prima, jm, oficina, esComisionable);
   }
   let vendCalc=[], centralesInfo={ops:0, ventas:0}, centralesSet=new Set(), excluidosDetalle=[];
   if(ST.base.tieneMatricula){
