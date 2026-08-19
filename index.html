@@ -664,8 +664,24 @@ function comisionVendedores(base, prima, esComisionable, centrales){
 function comisionCartera(stCR, cartAct, cartPrev, prima, crToJefe, crToNombre, esComisionable){
   esComisionable = esComisionable || (()=>true);
   const porCR=[], porJefe={};
+  const aliasAct=(cartAct&&cartAct.__alias)||{}, aliasPrev=(cartPrev&&cartPrev.__alias)||{};
+  // Busca el valor de cartera previa para un CR, contemplando códigos dobles:
+  // prueba el código tal cual, y también los códigos "hermanos" del mismo centro.
+  function carteraPrevDe(cr){
+    if(cartPrev[cr]!=null) return Number(cartPrev[cr]);
+    // hermanos del centro actual (todos los códigos que comparten canónico con cr)
+    const canonAct=aliasAct[cr]!=null?aliasAct[cr]:cr;
+    const hermanos=new Set([cr, canonAct]);
+    for(const k in aliasAct){ if(aliasAct[k]===canonAct) hermanos.add(Number(k)); }
+    for(const hc of hermanos){
+      if(cartPrev[hc]!=null) return Number(cartPrev[hc]);
+      const canonPrev=aliasPrev[hc]; // si en la previa ese código era parte de un doble
+      if(canonPrev!=null && cartPrev[canonPrev]!=null) return Number(cartPrev[canonPrev]);
+    }
+    return NaN;
+  }
   for(const crStr in cartAct){
-    const cr=Number(crStr), act=Number(cartAct[crStr])||0, prev=Number(cartPrev[crStr]);
+    const cr=Number(crStr), act=Number(cartAct[crStr])||0, prev=carteraPrevDe(cr);
     let growth=null, comision=0;
     const genuinos=stCR[cr]?stCR[cr].genuino_cant:0;
     if(prev&&prev>0 && esComisionable(cr)){ growth=act/prev-1; if(growth>0) comision=genuinos*prima*0.05; }
@@ -1041,38 +1057,23 @@ function parseCartera(rows){
   const iCR=colIndex(H,['CR','CENTRO']);
   const iDesc=colIndex(H,['DESCRIP','DENOMIN','OFICINA']);
   const iVal=colIndex(H,['CARTERA','JUNIO','JULIO','SOCIOS','CANT']);
-  const map={};
-  // Set de CR "conocidos" por el sistema (tabla de centros + producción del mes),
-  // para elegir, en un código doble "A/B", el que el sistema realmente usa.
-  const conocidos = crConocidos();
+  const map={};       // clave = código canónico (número)
+  const alias={};     // código secundario -> código canónico (para emparejar dobles)
   for(let r=hi+1;r<rows.length;r++){
     const row=rows[r]; if(!row) continue;
     const crRaw=row[iCR>=0?iCR:0];
     if(crRaw==null||crRaw==='') continue;
-    const cr=canonizarCR(crRaw, conocidos);   // "6122/6131" -> 6122 (el que el sistema conoce)
-    if(cr==null) continue;
+    const codigos=String(crRaw).split('/').map(x=>Number(x.trim())).filter(n=>!isNaN(n));
+    if(!codigos.length) continue;
     const val=Number(String(row[iVal>=0?iVal:2]).replace(/[^\d.-]/g,''));
-    if(!isNaN(val)) map[cr]=val;   // NO se suma: es la misma cartera del centro
+    if(isNaN(val)) continue;
+    const canon=codigos[0];          // canónico provisorio: el primero
+    map[canon]=val;                  // valor de la cartera del centro (NO se suma)
+    codigos.forEach(c=>{ alias[c]=canon; });  // todos los códigos apuntan al canónico
   }
+  // Guardamos los alias junto al mapa para que la comparación entre meses empareje dobles.
+  Object.defineProperty(map,'__alias',{value:alias,enumerable:false});
   return map;
-}
-// Códigos que el sistema reconoce (de la tabla de centros y, si hay, de la producción cargada).
-function crConocidos(){
-  const set=new Set();
-  const tabla = DB.crTable || (typeof CR_SEED!=='undefined'?CR_SEED:[]);
-  (tabla||[]).forEach(fila=>{ if(fila&&fila.length){ const a=Number(fila[0]); if(!isNaN(a))set.add(a); const b=Number(fila[3]); if(!isNaN(b))set.add(b); } });
-  try{ if(ST.calc&&ST.calc.st){ Object.keys(ST.calc.st).forEach(k=>{ const n=Number(k); if(!isNaN(n))set.add(n); }); } }catch(e){}
-  return set;
-}
-// De un código (simple o doble "A/B"), devuelve el número canónico:
-// el que el sistema conoce; si ninguno o ambos, el primero.
-function canonizarCR(raw, conocidos){
-  const s=String(raw).trim(); if(s==='') return null;
-  const partes=s.split('/').map(x=>Number(x.trim())).filter(n=>!isNaN(n));
-  if(!partes.length) return null;
-  if(partes.length===1) return partes[0];
-  if(conocidos){ for(const p of partes){ if(conocidos.has(p)) return p; } }
-  return partes[0];
 }
 function parseCRTable(rows){
   // TABLASIC: CENTRO VIEJO | CENTRO NUEVO | DENOMINACION | ... | DIVISIONAL | GD | G1
