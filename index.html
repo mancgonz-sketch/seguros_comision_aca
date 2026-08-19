@@ -1309,12 +1309,13 @@ function buildAnalisisHTML(gdSel, depSel, depCR){
   // ---- Vendedores ----
   // mapa de comisión calculada por matrícula (de la hoja Comisiones, que está OK) para referencia
   const comDe={}; ST.calc.vend.forEach(v=>{ comDe[String(v.matricula)]={comision:v.comision,tramo:v.tramo,cantidad:v.cantidad}; });
-  let filasV='', totActS=0,totActC=0,totPrevS=0,totPrevC=0, hayMultiOficina=false;
+  let filasV='', totActS=0,totActC=0,totPrevS=0,totPrevC=0, hayMultiOficina=false, anVendCount=0;
   if(depCR){
     // ---- Vista por OFICINA: producción real hecha en esta dependencia ----
     const {porCR, vendOficinas}=produccionPorOficina();
     const enEsta=porCR[depCR]||{};
     const mats=Object.keys(enEsta).sort((a,b)=>enEsta[b]-enEsta[a]);
+    anVendCount=mats.length;   // cantidad de vendedores que produjeron acá
     filasV=mats.map(mat=>{
       const cantAqui=enEsta[mat];
       const otras=[...(vendOficinas[mat]||[])].filter(cr=>cr!==depCR);
@@ -1322,7 +1323,7 @@ function buildAnalisisHTML(gdSel, depSel, depCR){
       if(multi) hayMultiOficina=true;
       const otrasNom=otras.map(cr=>oficina[cr]||('CR '+cr)).join(', ');
       const cRef=comDe[mat]||{comision:0,tramo:0,cantidad:cantAqui};
-      totActS+=cantAqui;
+      totActS+=cantAqui; totActC+=(cRef.comision||0);
       const estilo=multi?' style="background:#fff7e6"':'';
       const nombreCell=escH(nombreDe(mat)||('Mat '+mat))+' <span style="color:var(--gris);font-size:11px">'+escH(mat)+'</span>'+
         (multi?('<div style="font-size:11px;color:#b7791f;margin-top:2px">↔ también produjo en: '+escH(otrasNom)+'</div>'):'');
@@ -1365,9 +1366,9 @@ function buildAnalisisHTML(gdSel, depSel, depCR){
   let html='<div class="card"><h2 style="margin:0 0 4px">Producción y comisiones — '+escH(gdSel)+(depSel?(' · '+escH(depSel)):'')+'</h2>'+
     '<div class="desc" style="margin:0 0 12px">Mes actual '+escH(ST.periodo)+(prev.periodo?(' vs anterior '+escH(prev.periodo)):' (sin mes anterior guardado)')+'</div>'+
     '<div class="kpi-row">'+
-    '<div class="kpi azul"><div class="lbl">Pólizas genuinas (actual)</div><div class="val">'+num(totActS)+'</div><div class="foot">anterior: '+num(totPrevS)+(varS!=null?(' · <span class="'+(varS>=0?'up':'down')+'">'+(varS>=0?'▲':'▼')+' '+Math.abs(varS).toFixed(0)+'%</span>'):'')+'</div></div>'+
-    '<div class="kpi amar"><div class="lbl">Comisión ventas (actual)</div><div class="val money">'+money(totActC)+'</div><div class="foot">anterior: '+money(totPrevC)+'</div></div>'+
-    '<div class="kpi"><div class="lbl">Vendedores con producción</div><div class="val">'+(depCR?num(totActS)+' pól.':(ST.calc.vend.filter(v=>enScope(v.cr)).length))+'</div><div class="foot">en esta posición</div></div>'+
+    '<div class="kpi azul"><div class="lbl">Pólizas genuinas (actual)</div><div class="val">'+num(totActS)+'</div><div class="foot">'+(depCR?'producción de la oficina':('anterior: '+num(totPrevS)+(varS!=null?(' · <span class="'+(varS>=0?'up':'down')+'">'+(varS>=0?'▲':'▼')+' '+Math.abs(varS).toFixed(0)+'%</span>'):'')))+'</div></div>'+
+    '<div class="kpi amar"><div class="lbl">Comisión ventas (actual)</div><div class="val money">'+money(totActC)+'</div><div class="foot">'+(depCR?'referencial (ver Comisiones)':'anterior: '+money(totPrevC))+'</div></div>'+
+    '<div class="kpi"><div class="lbl">Vendedores con producción</div><div class="val">'+(depCR?anVendCount:(ST.calc.vend.filter(v=>enScope(v.cr)).length))+'</div><div class="foot">en esta posición</div></div>'+
     '<div class="kpi azul"><div class="lbl">Comisión cartera (jefes)</div><div class="val money">'+money(totComJ)+'</div><div class="foot">por crecimiento de cartera</div></div>'+
     '</div>';
   // tabla vendedores
