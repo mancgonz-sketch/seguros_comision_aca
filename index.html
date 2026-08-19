@@ -116,6 +116,10 @@ table.dt tr.area td{background:var(--amar-cl)}
 .pill{display:inline-block;padding:2px 8px;border-radius:20px;font-size:11px;font-weight:700}
 .pill.g3{background:var(--rojo-cl);color:var(--rojo)}
 .pill.g8{background:var(--amar-cl);color:#9a6a00}
+.pill.crece{background:var(--verde-cl);color:var(--verde)}
+.pill.baja{background:var(--rojo-cl);color:var(--rojo)}
+.up{color:var(--verde);font-weight:700}
+.down{color:var(--rojo);font-weight:700}
 .pill.g12{background:var(--verde-cl);color:var(--verde)}
 .msg{padding:11px 14px;border-radius:8px;font-size:12.5px;margin-bottom:12px;display:flex;gap:9px;align-items:flex-start}
 .msg .ic{font-weight:800;flex:none}
@@ -249,6 +253,7 @@ tr.top3 td{background:#fffdf5}
   <button class="on" data-tab="cargar" style="--acc:#0b3d66">Cargar mes</button>
   <button data-tab="comisiones" style="--acc:#1e7d45">Comisiones</button>
   <button data-tab="informe" style="--acc:#155a8a">Informe por Gerencia</button>
+  <button data-tab="analisis" style="--acc:#7c5cbf">Análisis GD/Dep</button>
   <button data-tab="top" style="--acc:#c99700">Top ranking</button>
   <button data-tab="evolucion" style="--acc:#0e8a7a">Evolución</button>
   <button data-tab="historico" style="--acc:#64748b">Histórico</button>
@@ -403,6 +408,33 @@ tr.top3 td{background:#fffdf5}
       </div>
     </div>
   </div>
+</section>
+
+
+<!-- ============ TAB ANÁLISIS GD/DEP ============ -->
+<section class="panel" id="tab-analisis">
+  <div class="card">
+    <div class="flexrow" style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px">
+      <div>
+        <h2 style="margin:0 0 4px">Análisis por Gerencia y Dependencia</h2>
+        <div class="desc" style="margin:0">Elegí una gerencia (y opcionalmente una dependencia) para ver producción, comisiones de vendedores y la comisión de jefes por crecimiento de cartera. Compara el mes actual con el mes anterior guardado.</div>
+      </div>
+      <div class="btn-row" style="margin:0">
+        <button class="btn ghost sm" id="btnAnPrint">🖨 Imprimir</button>
+        <button class="btn ghost sm" id="btnAnHtml">⬇ Descargar HTML</button>
+      </div>
+    </div>
+    <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end;margin-top:14px">
+      <div><label class="fld" style="display:block;font-size:11px;font-weight:600;color:var(--gris);margin-bottom:5px;text-transform:uppercase;letter-spacing:.3px">Gerencia</label>
+        <select id="anGD" style="padding:9px 12px;border:1px solid var(--linea);border-radius:8px;font-size:14px;min-width:240px;font-family:inherit"></select></div>
+      <div><label class="fld" style="display:block;font-size:11px;font-weight:600;color:var(--gris);margin-bottom:5px;text-transform:uppercase;letter-spacing:.3px">Dependencia</label>
+        <select id="anDep" style="padding:9px 12px;border:1px solid var(--linea);border-radius:8px;font-size:14px;min-width:240px;font-family:inherit"></select></div>
+    </div>
+  </div>
+  <div id="anEmpty" class="card" style="text-align:center;color:var(--gris);padding:40px">
+    Cargá y calculá un mes (o abrí un cierre guardado) para ver el análisis.
+  </div>
+  <div id="anContent"></div>
 </section>
 
 <!-- ============ TAB TOP ============ -->
@@ -1010,14 +1042,37 @@ function parseCartera(rows){
   const iDesc=colIndex(H,['DESCRIP','DENOMIN','OFICINA']);
   const iVal=colIndex(H,['CARTERA','JUNIO','JULIO','SOCIOS','CANT']);
   const map={};
+  // Set de CR "conocidos" por el sistema (tabla de centros + producción del mes),
+  // para elegir, en un código doble "A/B", el que el sistema realmente usa.
+  const conocidos = crConocidos();
   for(let r=hi+1;r<rows.length;r++){
     const row=rows[r]; if(!row) continue;
-    const cr=row[iCR>=0?iCR:0];
-    if(cr==null||cr==='') continue;
+    const crRaw=row[iCR>=0?iCR:0];
+    if(crRaw==null||crRaw==='') continue;
+    const cr=canonizarCR(crRaw, conocidos);   // "6122/6131" -> 6122 (el que el sistema conoce)
+    if(cr==null) continue;
     const val=Number(String(row[iVal>=0?iVal:2]).replace(/[^\d.-]/g,''));
-    if(!isNaN(val)) map[Number(cr)]=val;
+    if(!isNaN(val)) map[cr]=val;   // NO se suma: es la misma cartera del centro
   }
   return map;
+}
+// Códigos que el sistema reconoce (de la tabla de centros y, si hay, de la producción cargada).
+function crConocidos(){
+  const set=new Set();
+  const tabla = DB.crTable || (typeof CR_SEED!=='undefined'?CR_SEED:[]);
+  (tabla||[]).forEach(fila=>{ if(fila&&fila.length){ const a=Number(fila[0]); if(!isNaN(a))set.add(a); const b=Number(fila[3]); if(!isNaN(b))set.add(b); } });
+  try{ if(ST.calc&&ST.calc.st){ Object.keys(ST.calc.st).forEach(k=>{ const n=Number(k); if(!isNaN(n))set.add(n); }); } }catch(e){}
+  return set;
+}
+// De un código (simple o doble "A/B"), devuelve el número canónico:
+// el que el sistema conoce; si ninguno o ambos, el primero.
+function canonizarCR(raw, conocidos){
+  const s=String(raw).trim(); if(s==='') return null;
+  const partes=s.split('/').map(x=>Number(x.trim())).filter(n=>!isNaN(n));
+  if(!partes.length) return null;
+  if(partes.length===1) return partes[0];
+  if(conocidos){ for(const p of partes){ if(conocidos.has(p)) return p; } }
+  return partes[0];
 }
 function parseCRTable(rows){
   // TABLASIC: CENTRO VIEJO | CENTRO NUEVO | DENOMINACION | ... | DIVISIONAL | GD | G1
@@ -1128,6 +1183,144 @@ function dvDeMatricula(mat){
   return '';
 }
 
+
+/* ================= ANÁLISIS GD/DEP ================= */
+var anState={gd:'',dep:''};
+function anCierreAnterior(){
+  const ant=(DB.cierres||[]).filter(c=>c.periodo<ST.periodo).sort((a,b)=>a.periodo<b.periodo?1:-1);
+  return ant[0]||null;
+}
+function anVendedoresPrev(){
+  // devuelve mapa matricula->{cantidad,comision} del cierre anterior, si guarda detalle
+  const c=anCierreAnterior(); const map={};
+  if(c&&c.detalle&&Array.isArray(c.detalle.vend)){
+    c.detalle.vend.forEach(v=>{ map[String(v.matricula)]={cantidad:v.cantidad||0, comision:v.comision||0}; });
+  }
+  return {map, periodo:c?c.periodo:null};
+}
+function renderAnalisis(){
+  const emptyEl=document.getElementById('anEmpty'), contEl=document.getElementById('anContent');
+  if(!ST.calc){ emptyEl.style.display='block'; contEl.innerHTML=''; return; }
+  emptyEl.style.display='none';
+  const gd=ST.calc.gd, oficina=ST.calc.oficina;
+  // llenar selector de gerencias (solo comerciales, las que tienen datos)
+  const selGD=document.getElementById('anGD');
+  const gdSet={}; ST.calc.vend.forEach(v=>{ const g=gd[v.cr]; if(GD_COM.includes(g)) gdSet[prettyGD(g)]=g; });
+  (ST.calc.jefe.porCR||[]).forEach(x=>{ const g=gd[x.cr]; if(GD_COM.includes(g)) gdSet[prettyGD(g)]=g; });
+  const gdNames=Object.keys(gdSet).sort();
+  if(!anState.gd && gdNames.length) anState.gd=gdNames[0];
+  selGD.innerHTML=gdNames.map(n=>'<option'+(n===anState.gd?' selected':'')+'>'+n+'</option>').join('');
+  selGD.onchange=()=>{ anState.gd=selGD.value; anState.dep=''; renderAnalisis(); };
+  // dependencias de esa gerencia
+  const selDep=document.getElementById('anDep');
+  const depSet={};
+  ST.calc.vend.concat([]).forEach(()=>{});
+  (ST.calc.jefe.porCR||[]).forEach(x=>{ if(prettyGD(gd[x.cr])===anState.gd) depSet[x.oficina||('CR '+x.cr)]=x.cr; });
+  ST.calc.vend.forEach(v=>{ if(prettyGD(gd[v.cr])===anState.gd){ const o=oficina[v.cr]||('CR '+v.cr); depSet[o]=v.cr; } });
+  const depNames=Object.keys(depSet).sort();
+  selDep.innerHTML='<option value="">Todas las dependencias</option>'+depNames.map(n=>'<option'+(n===anState.dep?' selected':'')+'>'+n+'</option>').join('');
+  selDep.onchange=()=>{ anState.dep=selDep.value; renderAnalisis(); };
+
+  const depCR = anState.dep? depSet[anState.dep] : null;
+  contEl.innerHTML=buildAnalisisHTML(anState.gd, anState.dep, depCR);
+}
+function buildAnalisisHTML(gdSel, depSel, depCR){
+  const gd=ST.calc.gd, oficina=ST.calc.oficina, prima=ST.prima||0;
+  const prev=anVendedoresPrev();
+  const enScope=(cr)=> prettyGD(gd[cr])===gdSel && (!depCR || cr===depCR);
+  // ---- Vendedores ----
+  let vend=ST.calc.vend.filter(v=>enScope(v.cr)).slice().sort((a,b)=>b.comision-a.comision);
+  let totActS=0,totActC=0,totPrevS=0,totPrevC=0;
+  const filasV=vend.map(v=>{
+    const p=prev.map[String(v.matricula)]||{cantidad:0,comision:0};
+    totActS+=v.cantidad; totActC+=v.comision; totPrevS+=p.cantidad; totPrevC+=p.comision;
+    const totS=v.cantidad+p.cantidad, totC=v.comision+p.comision;
+    return '<tr><td>'+escH(nombreDe(v.matricula)||v.nombre||'—')+' <span style="color:var(--gris);font-size:11px">'+escH(v.matricula)+'</span></td>'+
+      '<td class="r">'+num(v.cantidad)+'</td><td class="r">'+money(v.comision)+'</td>'+
+      '<td class="r">'+num(p.cantidad)+'</td><td class="r">'+money(p.comision)+'</td>'+
+      '<td class="r"><b>'+num(totS)+'</b></td><td class="r"><b>'+money(totC)+'</b></td>'+
+      (depCR?('<td class="r" style="font-size:11px;color:var(--gris)">'+(v.tramo*100).toFixed(0)+'% · '+num(v.cantidad)+'×'+money(prima)+'</td>'):'')+'</tr>';
+  }).join('');
+  const varS = totPrevS>0? ((totActS/totPrevS-1)*100) : null;
+  // ---- Jefes / cartera ----
+  const porCR=(ST.calc.jefe.porCR||[]).filter(x=>enScope(x.cr));
+  const filasJ=porCR.map(x=>{
+    const crece = x.crecimiento!=null && x.crecimiento>0;
+    const cobra = x.comision>0;
+    const varTxt = x.crecimiento==null? '<span style="color:var(--gris)">sin dato previo</span>' :
+      ('<span class="pill '+(x.crecimiento>0?'crece':'baja')+'">'+(x.crecimiento>0?'▲':'▼')+' '+Math.abs(x.crecimiento*100).toFixed(1)+'%</span>');
+    return '<tr><td>'+escH(x.oficina||('CR '+x.cr))+' <span style="color:var(--gris);font-size:11px">'+x.cr+'</span></td>'+
+      '<td class="r">'+(x.cartera_previa!=null?num(x.cartera_previa):'—')+'</td>'+
+      '<td class="r">'+num(x.cartera_actual)+'</td>'+
+      '<td class="r">'+varTxt+'</td>'+
+      '<td>'+escH(x.jefe_nombre||'—')+'</td>'+
+      '<td class="r">'+(cobra?'<span class="up">'+money(x.comision)+'</span>':'<span style="color:var(--gris)">'+(crece?'—':'No')+'</span>')+'</td></tr>';
+  }).join('');
+  const totComJ=porCR.reduce((s,x)=>s+(x.comision||0),0);
+
+  // ---- KPIs ----
+  let html='<div class="card"><h2 style="margin:0 0 4px">Producción y comisiones — '+escH(gdSel)+(depSel?(' · '+escH(depSel)):'')+'</h2>'+
+    '<div class="desc" style="margin:0 0 12px">Mes actual '+escH(ST.periodo)+(prev.periodo?(' vs anterior '+escH(prev.periodo)):' (sin mes anterior guardado)')+'</div>'+
+    '<div class="kpi-row">'+
+    '<div class="kpi azul"><div class="lbl">Pólizas genuinas (actual)</div><div class="val">'+num(totActS)+'</div><div class="foot">anterior: '+num(totPrevS)+(varS!=null?(' · <span class="'+(varS>=0?'up':'down')+'">'+(varS>=0?'▲':'▼')+' '+Math.abs(varS).toFixed(0)+'%</span>'):'')+'</div></div>'+
+    '<div class="kpi amar"><div class="lbl">Comisión ventas (actual)</div><div class="val money">'+money(totActC)+'</div><div class="foot">anterior: '+money(totPrevC)+'</div></div>'+
+    '<div class="kpi"><div class="lbl">Vendedores con producción</div><div class="val">'+vend.length+'</div><div class="foot">en esta posición</div></div>'+
+    '<div class="kpi azul"><div class="lbl">Comisión cartera (jefes)</div><div class="val money">'+money(totComJ)+'</div><div class="foot">por crecimiento de cartera</div></div>'+
+    '</div>';
+  // tabla vendedores
+  html+='<h3 style="font-size:14px;color:var(--azul);margin:16px 0 6px">Vendedores de esta posición ('+vend.length+')</h3>'+
+    '<div class="tbl-scroll"><table class="dt"><thead><tr><th>Vendedor</th><th class="r">Seg. actual</th><th class="r">Com. actual</th><th class="r">Seg. ant.</th><th class="r">Com. ant.</th><th class="r">Total seg.</th><th class="r">Total com.</th>'+(depCR?'<th class="r">Cálculo</th>':'')+'</tr></thead><tbody>'+
+    (filasV||'<tr><td colspan="'+(depCR?8:7)+'" style="color:var(--gris)">Sin vendedores.</td></tr>')+
+    '<tr class="total"><td>TOTAL</td><td class="r">'+num(totActS)+'</td><td class="r">'+money(totActC)+'</td><td class="r">'+num(totPrevS)+'</td><td class="r">'+money(totPrevC)+'</td><td class="r">'+num(totActS+totPrevS)+'</td><td class="r">'+money(totActC+totPrevC)+'</td>'+(depCR?'<td></td>':'')+'</tr>'+
+    '</tbody></table></div></div>';
+
+  // ---- Cartera / jefes ----
+  html+='<div class="card"><h2 style="margin:0 0 4px">Evolución de cartera y comisión del jefe</h2>'+
+    '<div class="desc" style="margin:0 0 10px">El jefe cobra si la cartera de su CR creció vs. el mes anterior: genuinos × prima × 5%.</div>'+
+    '<div class="tbl-scroll"><table class="dt"><thead><tr><th>Dependencia (CR)</th><th class="r">Cartera ant.</th><th class="r">Cartera actual</th><th class="r">Variación</th><th>Jefe</th><th class="r">¿Cobra?</th></tr></thead><tbody>'+
+    (filasJ||'<tr><td colspan="6" style="color:var(--gris)">Sin datos de cartera. Cargá la cartera del mes.</td></tr>')+
+    '</tbody></table></div>';
+  // detalle del cálculo si hay dependencia elegida
+  if(depCR){
+    const x=(ST.calc.jefe.porCR||[]).find(p=>p.cr===depCR);
+    if(x){
+      const crece=x.crecimiento!=null&&x.crecimiento>0;
+      html+='<h3 style="font-size:14px;color:var(--azul);margin:18px 0 6px">Detalle del cálculo — '+escH(x.oficina||('CR '+x.cr))+'</h3>'+
+        '<div style="background:#f7f9fb;border:1px solid var(--linea);border-radius:9px;padding:14px 16px;font-size:13px">'+
+        anRow('Cartera mes anterior', x.cartera_previa!=null?num(x.cartera_previa)+' pólizas':'sin dato')+
+        anRow('Cartera mes actual', num(x.cartera_actual)+' pólizas')+
+        anRow('Variación', x.crecimiento==null?'—':('<span class="'+(x.crecimiento>0?'up':'down')+'">'+(x.crecimiento>0?'+':'')+(x.crecimiento*100).toFixed(1)+'% → '+(crece?'creció ✓':'no creció')+'</span>'))+
+        anRow('Seguros genuinos del CR', num(x.genuinos))+
+        anRow('Prima promedio', money(prima))+
+        anRow('Fórmula', crece?('genuinos × prima × 5% = '+num(x.genuinos)+' × '+money(prima)+' × 5%'):'no aplica (la cartera no creció)')+
+        '<div style="display:flex;justify-content:space-between;padding-top:8px;font-weight:800;color:'+(crece?'var(--verde)':'var(--gris)')+';font-size:15px"><span>Comisión del jefe'+(x.jefe_nombre?(' ('+escH(x.jefe_nombre)+')'):'')+'</span><span>'+(crece?money(x.comision):'$0')+'</span></div>'+
+        '</div>';
+    }
+  }
+  html+='</div>';
+  return html;
+}
+function anRow(l,v){ return '<div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px dashed #e0e6ec"><span>'+l+'</span><span>'+v+'</span></div>'; }
+function anExportHTML(){
+  const cont=document.getElementById('anContent').innerHTML;
+  const est=document.querySelector('style')?document.querySelector('style').outerHTML:'';
+  const titulo='Análisis '+anState.gd+(anState.dep?(' - '+anState.dep):'')+' - '+ST.periodo;
+  return '<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>'+titulo+'</title>'+est+
+    '<style>body{background:#f4f6f8;padding:20px}.wrap{max-width:1100px;margin:0 auto}</style></head><body><div class="wrap">'+
+    '<h1 style="color:#0b3d66;font-size:20px">'+titulo+'</h1>'+cont+'</div></body></html>';
+}
+document.getElementById('btnAnPrint') && (document.getElementById('btnAnPrint').onclick=()=>{
+  if(!ST.calc){ toast('Primero calculá un mes.','warn'); return; }
+  const w=window.open('','_blank'); w.document.write(anExportHTML()); w.document.close(); setTimeout(()=>w.print(),300);
+});
+document.getElementById('btnAnHtml') && (document.getElementById('btnAnHtml').onclick=()=>{
+  if(!ST.calc){ toast('Primero calculá un mes.','warn'); return; }
+  const blob=new Blob([anExportHTML()],{type:'text/html;charset=utf-8'});
+  const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
+  a.download='Analisis_'+anState.gd.replace(/[^a-z0-9]+/gi,'_')+(anState.dep?('_'+anState.dep.replace(/[^a-z0-9]+/gi,'_')):'')+'_'+ST.periodo+'.html'; a.click();
+  toast('Análisis descargado.','ok');
+});
+
 /* ================= UI: navegación ================= */
 document.querySelectorAll('nav.tabs button').forEach(b=>{
   b.onclick=()=>{
@@ -1137,6 +1330,7 @@ document.querySelectorAll('nav.tabs button').forEach(b=>{
     document.getElementById('tab-'+b.dataset.tab).classList.add('on');
     if(b.dataset.tab==='actividad') renderActividad();
     if(b.dataset.tab==='evolucion') renderEvolucion();
+    if(b.dataset.tab==='analisis') renderAnalisis();
   };
 });
 document.getElementById('btnActRefrescar').onclick=renderActividad;
@@ -2747,6 +2941,18 @@ function buildInformeDetallado(){
   const topT = (document.getElementById('topOfisTitle')?('<h3>'+document.getElementById('topOfisTitle').textContent+'</h3>'+cap('topOfis')+'<h3 style="margin-top:16px">'+document.getElementById('topVendTitle').textContent+'</h3>'+cap('topVend')):'');
   const evol = (cap('evolChart')?('<div>'+cap('evolChart')+'</div>'):'')+cap('evolTabla');
 
+  // === Datos de EVOLUCIÓN embebidos para que sea interactiva en el informe ===
+  const cerrEv=(typeof cierresOrdenados==='function'?cierresOrdenados():(DB.cierres||[]));
+  const EVOLD={ cierres: cerrEv.map(c=>({
+      periodo:c.periodo, desde:c.desde||'', hasta:c.hasta||'', dias:c.dias||30,
+      mes:(typeof nombreMes==='function'?nombreMes(c.periodo):c.periodo),
+      evol:c.evol||{gd:{},dep:{},jefe:{}}
+    })),
+    prettyGD:{}
+  };
+  // mapa de gerencias "lindas"
+  cerrEv.forEach(c=>{ ['gd'].forEach(n=>{ Object.keys((c.evol&&c.evol.gd)||{}).forEach(k=>{ EVOLD.prettyGD[k]=(typeof prettyGD==='function'?prettyGD(k):k); }); }); });
+
   // Paneles: capturamos el contenido COMPLETO de cada solapa del programa (idéntico)
   const paneles=[
     {id:'d-informe', tab:'Informe por Gerencia', acc:'#155a8a', dot:'#155a8a', html:cap('tab-informe')},
@@ -2780,8 +2986,20 @@ function buildInformeDetallado(){
 // ocultar botones de acción, buscadores y dropzones que no aplican en un informe de solo lectura
 '.rep-panel .btn,.rep-panel button,.rep-panel input,.rep-panel .drop,.rep-panel select,.rep-panel .btn-row,.rep-panel #searchComision,.rep-panel .searchbox{display:none !important}'+
 // pero dejamos ver las sub-solapas (pills informativas) y tablas
-'.rep-panel .sub-tabs{display:flex !important}'+
-'.rep-panel .sub-tabs button{display:inline-block !important;cursor:pointer}'+
+'.rep-panel .sub-tabs{display:flex !important;gap:8px;border-bottom:1px solid #e3e9ef;margin:10px 0}'+
+'.rep-panel .sub-tabs button{display:inline-block !important;cursor:pointer;background:none;border:0;padding:9px 14px;font-size:13.5px;font-weight:600;color:#6b7683;border-bottom:2px solid transparent;font-family:inherit}'+
+'.rep-panel .sub-tabs button.on{color:#0b3d66;border-bottom-color:#0b3d66}'+
+'.rep-panel .sub-panel{display:none}.rep-panel .sub-panel.on{display:block}'+
+// controles de Evolución: mantenerlos visibles y funcionales
+'.rep-panel .seg{display:inline-flex !important;border:1px solid #cdd6df;border-radius:8px;overflow:hidden}'+
+'.rep-panel .seg button{display:inline-block !important;background:#fff;border:0;padding:8px 13px;font-size:12.5px;cursor:pointer;color:#33404d;font-family:inherit;border-right:1px solid #e3e9ef}'+
+'.rep-panel .seg button:last-child{border-right:0}'+
+'.rep-panel .seg button.on{background:#0b3d66;color:#fff}'+
+'.rep-panel #evolFiltroGD,.rep-panel #evolTopN{display:inline-block !important;padding:8px 10px;border:1px solid #cdd6df;border-radius:8px;font-family:inherit;font-size:13px}'+
+'.rep-panel .fld{display:block;font-size:11px;font-weight:600;color:#6b7683;margin-bottom:5px;text-transform:uppercase;letter-spacing:.3px}'+
+'.rep-panel .flexbar{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}'+
+'.rep-main .pill{display:inline-block;padding:2px 8px;border-radius:20px;font-size:11px;font-weight:700}'+
+'.rep-main .pill.g3{background:#fde8e8;color:#b3261e}.rep-main .pill.g8{background:#fff3d6;color:#9a6a00}.rep-main .pill.g12{background:#e3f3e9;color:#1e7d45}'+
 '.rep-main .card{background:#fff;border:1px solid #e6ebf0;border-radius:12px;padding:18px 20px}'+
 '.rep-main .card h2{font-size:16px;color:#0b3d66;margin:0 0 12px}'+
 '.rep-main .card h3{font-size:13px;color:#33404d;margin:14px 0 6px}'+
@@ -2789,6 +3007,15 @@ function buildInformeDetallado(){
 '.rep-print{background:#0b3d66;color:#fff;border:0;padding:10px 18px;border-radius:9px;cursor:pointer;font-size:13.5px;font-weight:600}'+
 // refuerzo de cajas y tablas (por si el CSS de la app no basta en archivo suelto)
 '.rep-main .pais-grid{display:grid !important;grid-template-columns:repeat(auto-fit,minmax(220px,1fr)) !important;gap:12px !important}'+
+// KPIs de la solapa Comisiones (kpi-row / kpi)
+'.rep-main .kpi-row{display:grid !important;grid-template-columns:repeat(auto-fit,minmax(200px,1fr)) !important;gap:12px !important;margin-bottom:16px}'+
+'.rep-main .kpi{background:#fff !important;border:1px solid #d7dee5 !important;border-radius:9px !important;padding:13px 15px !important;box-shadow:0 1px 3px rgba(0,0,0,.05)}'+
+'.rep-main .kpi.amar{border-top:3px solid #f5b400 !important}'+
+'.rep-main .kpi.azul{border-top:3px solid #0b3d66 !important}'+
+'.rep-main .kpi .lbl{font-size:11px;color:#6b7683;font-weight:600;text-transform:uppercase;letter-spacing:.4px}'+
+'.rep-main .kpi .val{font-size:22px;font-weight:800;color:#0b3d66;margin-top:3px;line-height:1.1}'+
+'.rep-main .kpi .val.money{font-size:19px}'+
+'.rep-main .kpi .foot{font-size:11px;color:#6b7683;margin-top:2px}'+
 '.rep-main .pais-box{border:1px solid #d7dee5 !important;border-radius:9px !important;padding:14px 16px !important;background:#fff}'+
 '.rep-main .pais-box.gen{border-top:3px solid #1e7d45 !important}'+
 '.rep-main .pais-box.tot{border-top:3px solid #0b3d66 !important;background:#eef3f8 !important}'+
@@ -2818,8 +3045,44 @@ function buildInformeDetallado(){
 panelesHTML+
 '<div style="text-align:center;color:#8b97a3;font-size:11px;margin:24px 0">Informe de Comisiones ACA · '+hoy+' · Solo lectura</div>'+
 '</div>'+
-'<script>function verPanel(id,btn){document.querySelectorAll(".rep-panel").forEach(function(p){p.classList.remove("on");});document.getElementById(id).classList.add("on");document.querySelectorAll(".rep-tab").forEach(function(t){t.classList.remove("on");});btn.classList.add("on");window.scrollTo({top:0,behavior:"smooth"});}'+
-'document.querySelectorAll(".sub-tabs button").forEach(function(sb){sb.addEventListener("click",function(){var cont=sb.closest(".rep-panel");var val=sb.getAttribute("data-sub");cont.querySelectorAll(".sub-tabs button").forEach(function(x){x.classList.remove("on");});sb.classList.add("on");cont.querySelectorAll(".sub-panel").forEach(function(sp){sp.classList.remove("on");});var target=cont.querySelector("#sub-"+val);if(target)target.classList.add("on");});});<\/script>'+
+'<script>var EVOLD='+JSON.stringify(EVOLD)+';'+
+'function verPanel(id,btn){document.querySelectorAll(".rep-panel").forEach(function(p){p.classList.remove("on");});document.getElementById(id).classList.add("on");document.querySelectorAll(".rep-tab").forEach(function(t){t.classList.remove("on");});btn.classList.add("on");window.scrollTo({top:0,behavior:"smooth"});}'+
+'document.querySelectorAll(".sub-tabs button").forEach(function(sb){sb.addEventListener("click",function(){var cont=sb.closest(".rep-panel");var val=sb.getAttribute("data-sub");cont.querySelectorAll(".sub-tabs button").forEach(function(x){x.classList.remove("on");});sb.classList.add("on");cont.querySelectorAll(".sub-panel").forEach(function(sp){sp.classList.remove("on");});var target=cont.querySelector("#sub-"+val);if(target)target.classList.add("on");});});'+
+// ---- Evolución interactiva ----
+'var evS={nivel:"gd",metrica:"dia",filtroGD:"__ALL__",topN:6};'+
+'function fmtN2(n){return (Math.round(n||0)).toLocaleString("es-AR");}'+
+'function fmtM2(n){return "$"+(Math.round(n||0)).toLocaleString("es-AR");}'+
+'function valEv(entry,met){if(!entry)return 0;if(met==="prima")return entry.genP||0;if(met==="dia")return entry._dia||0;return entry.gen||0;}'+
+'function escH2(s){return String(s==null?"":s).replace(/[&<>]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;"}[c];});}'+
+'function svgBar(series,labels,fmtVal){if(!series.length||labels.length<1)return "<div style=\\"color:#6b7683\\">Sin datos para graficar.</div>";'+
+'var col=["#0b3d66","#1e7d45","#c99700","#7c5cbf","#155a8a","#b03a5b","#0e8a7a","#d97706","#6d28d9","#be185d","#0369a1","#15803d","#a16207","#7e22ce","#9f1239"];'+
+'var maxV=Math.max.apply(null,[1].concat(series.reduce(function(a,s){return a.concat(s.vals);},[])));'+
+'var nM=labels.length,nE=series.length,padL=64,padR=16,padT=16,padB=40,gap=30;var aG=Math.max(90,nE*16+20);'+
+'var W=Math.max(560,padL+padR+nM*aG+(nM-1)*gap),H=340,plotH=H-padT-padB;var yv=function(v){return padT+plotH*(1-v/maxV);};'+
+'var s="<svg viewBox=\\"0 0 "+W+" "+H+"\\" style=\\"width:100%;max-width:"+W+"px;font-family:inherit\\">";'+
+'for(var g=0;g<=4;g++){var yy=padT+plotH*g/4;var val=maxV*(1-g/4);s+="<line x1=\\""+padL+"\\" y1=\\""+yy+"\\" x2=\\""+(W-padR)+"\\" y2=\\""+yy+"\\" stroke=\\"#eef2f6\\"/><text x=\\""+(padL-8)+"\\" y=\\""+(yy+4)+"\\" text-anchor=\\"end\\" font-size=\\"10\\" fill=\\"#5f6b76\\">"+fmtVal(val)+"</text>";}'+
+'labels.forEach(function(lb,mi){var x0=padL+mi*(aG+gap);var bw=(aG-8)/nE;series.forEach(function(se,si){var v=se.vals[mi]||0;var bx=x0+4+si*bw;var by=yv(v);var bh=padT+plotH-by;s+="<rect x=\\""+bx.toFixed(1)+"\\" y=\\""+by.toFixed(1)+"\\" width=\\""+(bw-2).toFixed(1)+"\\" height=\\""+Math.max(0,bh).toFixed(1)+"\\" fill=\\""+col[si%col.length]+"\\" rx=\\"2\\"><title>"+escH2(se.nombre)+" — "+lb+": "+fmtVal(v)+"</title></rect>";});s+="<text x=\\""+(x0+aG/2).toFixed(1)+"\\" y=\\""+(H-22)+"\\" text-anchor=\\"middle\\" font-size=\\"11\\" fill=\\"#33404d\\" font-weight=\\"600\\">"+lb+"</text>";});'+
+'s+="</svg><div style=\\"display:flex;flex-wrap:wrap;gap:10px;margin-top:10px\\">";series.forEach(function(se,si){s+="<div style=\\"display:flex;align-items:center;gap:5px;font-size:11.5px\\"><span style=\\"width:11px;height:11px;border-radius:2px;background:"+col[si%col.length]+";display:inline-block\\"></span>"+escH2(se.nombre)+"</div>";});s+="</div>";return s;}'+
+'function renderEv(){var cierres=EVOLD.cierres;if(!cierres.length)return;var nivel=evS.nivel,met=evS.metrica;'+
+// precalcular _dia por entry
+'cierres.forEach(function(c){["gd","dep","jefe"].forEach(function(n){var bl=c.evol[n]||{};Object.keys(bl).forEach(function(k){bl[k]._dia=(bl[k].gen||0)/(c.dias||30);});});});'+
+'var claves={},gdDe={};cierres.forEach(function(c){var bl=(c.evol&&c.evol[nivel])||{};Object.keys(bl).forEach(function(k){var v=bl[k];claves[k]=nivel==="gd"?(EVOLD.prettyGD[k]||k):(v.nombre||k);if(nivel==="gd")gdDe[k]=k;else if(v.gd)gdDe[k]=v.gd;});});'+
+'var wrap=document.getElementById("evolFiltroWrap"),selF=document.getElementById("evolFiltroGD");'+
+'if(nivel==="gd"){if(wrap)wrap.style.display="none";}else{if(wrap)wrap.style.display="";if(selF){var gp=Object.keys(gdDe).map(function(k){return gdDe[k];}).filter(Boolean);var uniq=[];gp.forEach(function(g){if(uniq.indexOf(g)<0)uniq.push(g);});uniq.sort();selF.innerHTML="<option value=\\"__ALL__\\">Todas las gerencias</option>"+uniq.map(function(g){return "<option value=\\""+g+"\\">"+(EVOLD.prettyGD[g]||g)+"</option>";}).join("");selF.value=evS.filtroGD;selF.onchange=function(){evS.filtroGD=selF.value;renderEv();};}}'+
+'var keys=Object.keys(claves);if(nivel!=="gd"&&evS.filtroGD!=="__ALL__")keys=keys.filter(function(k){return gdDe[k]===evS.filtroGD;});'+
+'var ult=cierres[cierres.length-1];keys.sort(function(a,b){return valEv((ult.evol[nivel]||{})[b],met)-valEv((ult.evol[nivel]||{})[a],met);});'+
+'var fmtVal=function(v){return met==="prima"?fmtM2(v):(met==="dia"?(Math.round(v*10)/10).toLocaleString("es-AR"):fmtN2(v));};'+
+'var h="<div class=\\"tbl-scroll\\"><table class=\\"dt\\"><thead><tr><th>"+(nivel==="gd"?"Gerencia":nivel==="dep"?"Dependencia":"Jefe")+"</th>";cierres.forEach(function(c){h+="<th class=\\"r\\">"+c.mes+(c.desde?"<div style=\\"font-size:9px;color:#6b7683\\">"+(c.dias||"?")+"d</div>":"")+"</th>";});h+="<th class=\\"r\\">Var. último</th></tr></thead><tbody>";'+
+'keys.forEach(function(k){h+="<tr><td>"+escH2(claves[k])+"</td>";var lt=[];cierres.forEach(function(c){var v=valEv((c.evol[nivel]||{})[k],met);h+="<td class=\\"r mono\\">"+(v?fmtVal(v):"—")+"</td>";lt.push(v);});var vc="—";if(lt.length>=2){var a=lt[lt.length-2],b=lt[lt.length-1];if(a>0){var p=(b-a)/a*100;var cl=p>=0?"#1e7d45":"#c0392b";var sg=p>=0?"▲":"▼";vc="<span style=\\"color:"+cl+";font-weight:700\\">"+sg+" "+Math.abs(p).toFixed(0)+"%</span>";}}h+="<td class=\\"r\\">"+vc+"</td></tr>";});h+="</tbody></table></div>";'+
+'var et=document.getElementById("evolTabla");if(et)et.innerHTML=h;'+
+'var topN=evS.topN||6;var top=keys.slice(0,topN);var series=top.map(function(k){return {nombre:claves[k],vals:cierres.map(function(c){return valEv((c.evol[nivel]||{})[k],met);})};});'+
+'var ec=document.getElementById("evolChart");if(ec)ec.innerHTML=svgBar(series,cierres.map(function(c){return c.mes;}),fmtVal);}'+
+// cablear controles de evolución
+'(function(){var sn=document.getElementById("segEvNivel");if(sn)sn.querySelectorAll("button").forEach(function(b){b.addEventListener("click",function(){sn.querySelectorAll("button").forEach(function(x){x.classList.remove("on");});b.classList.add("on");evS.nivel=b.getAttribute("data-v");evS.filtroGD="__ALL__";renderEv();});});'+
+'var sm=document.getElementById("segEvMet");if(sm)sm.querySelectorAll("button").forEach(function(b){b.addEventListener("click",function(){sm.querySelectorAll("button").forEach(function(x){x.classList.remove("on");});b.classList.add("on");evS.metrica=b.getAttribute("data-v");renderEv();});});'+
+'var tn=document.getElementById("evolTopN");if(tn)tn.addEventListener("change",function(){evS.topN=parseInt(tn.value)||6;renderEv();});'+
+'if(EVOLD.cierres.length)renderEv();})();'+
+'<\/script>'+
 '</body></html>';
 }
 document.getElementById('btnInfDetallado')&&(document.getElementById('btnInfDetallado').onclick=()=>{
